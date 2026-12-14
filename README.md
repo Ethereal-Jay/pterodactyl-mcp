@@ -1,5 +1,7 @@
 # Pterodactyl MCP Server
 
+> **AI disclosure:** The Pterodactyl 2.0 integration, tests, and accompanying documentation were generated with AI. Live testing covered read-only operations. Review and test write operations in a non-production environment before using them in production.
+
 A [Model Context Protocol](https://modelcontextprotocol.io) server for Pterodactyl Panel 1.x and 2.0.0.
 
 ## Features
