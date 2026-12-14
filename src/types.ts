@@ -84,7 +84,7 @@ export interface Server {
   user: number;
   node: number;
   allocation: number;
-  nest: number;
+  nest?: number;
   egg: number;
   container: ServerContainer;
   sftp_details: ServerSftpDetails;
@@ -93,6 +93,8 @@ export interface Server {
 }
 
 export interface ClientServer {
+  status?: string | null;
+  server_identifier?: string;
   server_owner: boolean;
   identifier: string;
   internal_id: number;

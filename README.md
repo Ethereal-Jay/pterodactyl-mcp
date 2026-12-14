@@ -1,13 +1,14 @@
 # Pterodactyl MCP Server
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for managing [Pterodactyl Game Panel](https://pterodactyl.io) servers via both the Client API and Application API.
+> **AI disclosure:** The Pterodactyl 2.0 integration, tests, and accompanying documentation were generated with AI. Live testing covered read-only operations. Review and test write operations in a non-production environment before using them in production.
+
+A [Model Context Protocol](https://modelcontextprotocol.io) server for Pterodactyl Panel 1.x and 2.0.0.
 
 ## Features
 
-- **Client API** — manage your own servers: power actions, files, databases, backups, schedules, allocations, subusers
-- **Application API** — admin operations: users, servers, nodes, locations, nests/eggs (auto-detected from `ptla_` key prefix)
-- Markdown (default) and JSON output formats on all read tools
-- Each tool is fully documented with descriptions, input schemas, and annotations (readOnly, destructive, idempotent hints)
+- **Client API** — server discovery, power, console, files, databases, backups, schedules, allocations and subusers.
+- **Application API** — manage panel resources with a separately scoped application key.
+- **Panel 2 Admin API** — root administrators can also manage tags, eggs, deployments and other panel settings with their Client key.
 
 ## Prerequisites
 
@@ -57,13 +58,79 @@ Add to your MCP client config (e.g. `~/.config/opencode/mcp.json`):
 }
 ```
 
-## Tools
+## Panel 2 configuration
+
+Set either key or both in the MCP process environment. The original `PTERODACTYL_API_KEY`
+still works for a single key. Explicit keys override it for their respective namespace.
+
+```bash
+export PTERODACTYL_URL=https://panel.example.com
+export PTERODACTYL_CLIENT_API_KEY=ptlc_example
+export PTERODACTYL_APPLICATION_API_KEY=ptla_example
+export PTERODACTYL_VERSION=auto
+```
+
+Restart the MCP process after changing credentials. `auto` checks Client account
+activity filters, or Application tags if only an Application key is available.
+Set `PTERODACTYL_VERSION=1` or `2` if a proxy or permission rule interferes.
+An inconclusive probe leaves only the common tools enabled. Panel 2 Admin tools
+require `GET /api/client/account` to confirm administrator status.
+
+### Find servers belonging to other users
+
+- With a root administrator's **Client key**, call `pterodactyl_list_servers`
+  with `{"type":"admin-all","response_format":"json"}`. Omit `page` for automatic
+  pagination. `admin` excludes owned and shared servers; `owner` lists only owned
+  servers. Without a scope, the panel returns owned and shared servers.
+- With an **Application key** with Servers read access, call
+  `pterodactyl_admin_list_servers` with `{"all_pages":true,"response_format":"json"}`.
+  This key alone does not grant Client console or file access.
+
+### Generated Panel 2 tools
+
+The `ptero_v2_` tools use `path`, `query` and `body` objects as applicable.
+They return the panel response as `structuredContent.result` and text.
+Multipart file fields take `{filename, base64, mime?}`. Binary responses use
+`{mime, base64}`. The panel enforces permissions and business rules.
+
+| Tool | Example arguments |
+|---|---|
+| `ptero_v2_client_get_server_logs` | `{"path":{"server_uuid":"abc12345"},"query":{"lines":50}}` |
+| `ptero_v2_client_list_server_activity` | `{"path":{"server_uuid":"abc12345"},"query":{"filter[event_name]":"server:power.start"}}` |
+| `ptero_v2_application_list_eggs` | `{"query":{"filter[tag]":"minecraft"}}` |
+| `ptero_v2_application_get_tag` | `{"path":{"tag_id":1},"query":{"include":"eggs"}}` |
+| `ptero_v2_admin_list_tags` | `{}` |
+
+For automatic deployment, `pterodactyl_admin_create_server` accepts e.g.
+`"deploy":{"locations":[1],"dedicated_ip":false,"port_range":[],"tags":["premium"]}`.
+Panel 2 uses independent eggs and tags. Nest-based tools are only registered on Panel 1.
+
+### Coverage and development
+
+The generator checks the [Panel v2.0.0 SDK](https://github.com/pterodactyl/panel/tree/v2.0.0/resources/scripts/api/generated)
+against Laravel's Client, Application and Admin routes. Of 251 operations, 76 Client,
+42 Application and 118 Admin operations are exposed with appropriate keys.
+The remaining 15 Admin operations require a browser session: extension and theme
+changes, node deployment tokens and Admin node configuration. The separate Application
+node configuration route is available with appropriate permissions.
+Login, Wings' internal Remote API and third-party extension routes are outside this catalog.
+
+```bash
+npm ci
+npm run generate:v2 -- /path/to/panel-v2.0.0
+npm test
+```
+
+The generated catalog is committed; regeneration is optional. Tests use stdio and a
+local mock HTTP panel, not a live installation. See `LICENSE.panel.md` for upstream attribution.
+
+## Convenience tools
 
 ### Client API (Server Management)
 
 | Tool | Description |
 |------|-------------|
-| `pterodactyl_list_servers` | List all servers on your account |
+| `pterodactyl_list_servers` | List accessible servers, optionally across owners |
 | `pterodactyl_get_server` | Get detailed server info |
 | `pterodactyl_get_server_resources` | Get real-time CPU, memory, disk usage |
 | `pterodactyl_send_power_action` | Start, stop, restart, or kill a server |
@@ -71,7 +138,7 @@ Add to your MCP client config (e.g. `~/.config/opencode/mcp.json`):
 | `pterodactyl_rename_server` | Rename a server and update its description |
 | `pterodactyl_reinstall_server` | Trigger a reinstall of the server |
 | `pterodactyl_get_websocket` | Get WebSocket token/socket URL for console access |
-| `pterodactyl_get_console` | Retrieve recent console output via WebSocket |
+| `pterodactyl_get_console` | Panel 2 REST logs for up to 100 lines; otherwise WebSocket |
 | `pterodactyl_get_account` | Get authenticated account details |
 
 **Files:**
@@ -193,7 +260,7 @@ Requires an Application API key (`ptla_...`).
 | `pterodactyl_admin_update_location` | Update a location |
 | `pterodactyl_admin_delete_location` | Delete a location |
 
-**Nests & Eggs:**
+**Nests & Eggs (Panel 1 only):**
 
 | Tool | Description |
 |------|-------------|
@@ -204,7 +271,7 @@ Requires an Application API key (`ptla_...`).
 
 ## Output Formats
 
-All read tools accept an optional `response_format` parameter:
+Convenience tools with `response_format` accept:
 - `markdown` (default) — human-readable tables and lists
 - `json` — raw JSON for programmatic use
 
@@ -213,4 +280,5 @@ All read tools accept an optional `response_format` parameter:
 | Prefix | Type | Available Tools |
 |--------|------|----------------|
 | `ptlc_` | Client API | Server management, files, databases, backups, schedules, allocations, subusers |
-| `ptla_` | Application API | Everything above + admin tools (users, servers, nodes, locations, nests) |
+| `ptlc_` (root administrator) | Client + Panel 2 Admin | Client tools plus key-accessible Admin operations on Panel 2 |
+| `ptla_` | Application API | Application tools, subject to the key's resource permissions |

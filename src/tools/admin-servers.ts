@@ -6,7 +6,7 @@ import {
   formatBytes,
   sc,
 } from "../api-client.js";
-import { type PterodactylResponse, type PterodactylListResponse, type Server, type Database } from "../types.js";
+import { type PterodactylResponse, type Server, type Database } from "../types.js";
 import {
   ResponseFormat,
   PaginationParams,
@@ -32,10 +32,13 @@ Args:
   - page (number): Page number (default: 1)
   - per_page (number): Items per page, max 100 (default: 25)
   - filter (object, optional): Filter by fields (e.g., {name: 'survival', uuid: 'abc...'})
-  - include (string, optional): Comma-separated relationships (allocations, user, subusers, nest, egg, variables, location, node, databases, backups)
+  - include (string, optional): Comma-separated relationships (allocations, user, subusers, egg, variables, location, node, databases, backups)
   - sort (string, optional): Sort field
   - response_format ('markdown' | 'json'): Output format (default: 'markdown')`,
-      inputSchema: PaginationParams.merge(FilterParams).extend({ response_format: ResponseFormat }).strict(),
+      inputSchema: PaginationParams.merge(FilterParams).extend({
+        all_pages: z.boolean().default(false).describe("Fetch from page through the last page"),
+        response_format: ResponseFormat,
+      }).strict(),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -53,7 +56,7 @@ Args:
         if (include) query.include = include;
         if (sort) query.sort = sort;
 
-        const data = await client.appGet<PterodactylListResponse<Server>>("servers", query);
+        const data = await client.servers<Server>("application", query, params.all_pages);
         const servers = data.data.map((item) => item.attributes);
 
         if (!servers.length) {
@@ -61,7 +64,7 @@ Args:
         }
 
         if (response_format === "markdown") {
-          const lines = [`# All Servers (Page ${page}/${data.meta.pagination.total_pages}, Total: ${data.meta.pagination.total})`, ""];
+          const lines = [`# Servers (Showing ${servers.length} of ${data.pagination?.total ?? servers.length})`, ""];
           for (const s of servers) {
             lines.push(`## ${s.name} (${s.identifier})`);
             lines.push(`- **ID**: ${s.id}`);
@@ -73,7 +76,7 @@ Args:
             lines.push(`- **Limits**: CPU ${s.limits.cpu}%, Memory ${formatBytes(s.limits.memory * 1024 * 1024)}, Disk ${formatBytes(s.limits.disk * 1024 * 1024)}`);
             lines.push("");
           }
-          lines.push(`Has more pages: ${data.meta.pagination.current_page < data.meta.pagination.total_pages}`);
+          if (data.pagination) lines.push(`Has more pages: ${data.pagination.current_page < data.pagination.total_pages}`);
           return { content: [{ type: "text", text: lines.join("\n") }] };
         }
 
@@ -129,7 +132,7 @@ Args:
             `**Owner ID**: ${s.user}`,
             `**Node ID**: ${s.node}`,
             `**Egg ID**: ${s.egg}`,
-            `**Nest ID**: ${s.nest}`,
+            ...(s.nest == null ? [] : [`**Nest ID**: ${s.nest}`]),
             `**Status**: ${s.status || "unknown"}`,
             `**Suspended**: ${s.suspended ? "Yes" : "No"}`,
             `**Image**: ${s.container.image}`,
@@ -174,7 +177,7 @@ Args:
   - limits (object): Resource limits {memory, swap, disk, io, cpu, threads?, oom_disabled?}
   - feature_limits (object): Feature limits {databases, allocations, backups}
   - allocation (object, optional): Allocation config {default, additional[]}
-  - deploy (object, optional): Deploy config {locations[]}`,
+  - deploy (object, optional): Deploy config {locations[], dedicated_ip, port_range[], tags[]}`,
       inputSchema: CreateServerSchema,
       annotations: {
         readOnlyHint: false,
@@ -185,6 +188,9 @@ Args:
     },
     async (params) => {
       try {
+        if (params.deploy?.tags && client.version !== "2") {
+          return { isError: true, content: [{ type: "text", text: "Deployment tags require Panel 2." }] };
+        }
         const data = await client.appPost<PterodactylResponse<Server>>("servers", params);
         const s = data.attributes;
         return {
@@ -395,7 +401,7 @@ Args:
     },
     async ({ server: serverId, force }) => {
       try {
-        await client.appDelete(`servers/${serverId}${force ? "?force=true" : ""}`);
+        await client.appDelete(`servers/${serverId}${force ? "/force" : ""}`);
         return { content: [{ type: "text", text: `Server ${serverId} deleted.` }] };
       } catch (error) {
         return { content: [{ type: "text", text: handleApiError(error) }] };
