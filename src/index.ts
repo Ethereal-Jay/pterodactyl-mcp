@@ -9,7 +9,8 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { PterodactylClient } from "./api-client.js";
+import { configuration, PterodactylClient } from "./api-client.js";
+import { registerV2 } from "./v2.js";
 import { registerClientServerTools } from "./tools/client-servers.js";
 import { registerClientFileTools } from "./tools/client-files.js";
 import { registerClientDatabaseTools } from "./tools/client-databases.js";
@@ -29,41 +30,28 @@ const server = new McpServer({
 });
 
 async function main() {
-  const panelUrl = process.env.PTERODACTYL_URL;
-  const apiKey = process.env.PTERODACTYL_API_KEY;
+  const client = new PterodactylClient(configuration(process.env));
+  await client.initialize();
+  console.error(`Panel API version: ${client.version}`);
 
-  if (!panelUrl || !apiKey) {
-    console.error(
-      "ERROR: PTERODACTYL_URL and PTERODACTYL_API_KEY environment variables are required.\n\n" +
-        "Set them before running:\n" +
-        "  export PTERODACTYL_URL=https://panel.example.com\n" +
-        "  export PTERODACTYL_API_KEY=ptlc_......  # or ptla_......"
-    );
-    process.exit(1);
+  if (client.config.client) {
+    registerClientServerTools(server, client);
+    registerClientFileTools(server, client);
+    registerClientDatabaseTools(server, client);
+    registerClientBackupTools(server, client);
+    registerClientScheduleTools(server, client);
+    registerClientAllocationTools(server, client);
+    registerClientSubuserTools(server, client);
   }
 
-  const client = new PterodactylClient(panelUrl, apiKey);
-
-  console.error(`Pterodactyl MCP server starting...`);
-  console.error(`Panel URL: ${panelUrl}`);
-  console.error(`API type: ${client.apiType}`);
-  console.error(`Available namespaces: ${client.apiType === "application" ? "client + admin" : "client"}`);
-
-  registerClientServerTools(server, client);
-  registerClientFileTools(server, client);
-  registerClientDatabaseTools(server, client);
-  registerClientBackupTools(server, client);
-  registerClientScheduleTools(server, client);
-  registerClientAllocationTools(server, client);
-  registerClientSubuserTools(server, client);
-
-  if (client.apiType === "application") {
+  if (client.config.application) {
     registerAdminUserTools(server, client);
     registerAdminServerTools(server, client);
     registerAdminNodeTools(server, client);
     registerAdminLocationTools(server, client);
-    registerAdminNestTools(server, client);
+    if (client.version === "1") registerAdminNestTools(server, client);
   }
+  if (client.version === "2") registerV2(server, client);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
@@ -72,6 +60,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error("Fatal error:", error);
+  console.error("Fatal error:", error.message);
   process.exit(1);
 });

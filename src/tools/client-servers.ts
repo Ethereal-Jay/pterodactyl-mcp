@@ -10,7 +10,6 @@ import {
 } from "../api-client.js";
 import {
   type PterodactylResponse,
-  type PterodactylListResponse,
   type ClientServer,
   type ServerResources,
   type PowerAction,
@@ -24,6 +23,10 @@ import {
   ServerIdentifier,
 } from "../schemas.js";
 
+function panelStatus(s: ClientServer) {
+  return s.status || (s.is_suspended ? "suspended" : s.is_installing ? "installing" : "unknown");
+}
+
 export function registerClientServerTools(server: McpServer, client: PterodactylClient) {
   // ── List Servers ──
   server.registerTool(
@@ -32,13 +35,18 @@ export function registerClientServerTools(server: McpServer, client: Pterodactyl
       title: "List Pterodactyl Servers",
       description: `List all servers the authenticated user has access to.
 
-Returns server details including name, identifier, status, limits, and node information.
+Use type=admin-all for every owner's servers with a root administrator Client key.
+Omit page to fetch all pages. Power state requires the resources endpoint.
 
 Args:
   - response_format ('markdown' | 'json'): Output format (default: 'markdown')
 
 Returns: List of servers with identifiers, names, statuses, and resource limits.`,
       inputSchema: z.object({
+        type: z.enum(["owner", "admin", "admin-all"]).optional(),
+        page: z.number().int().positive().optional(),
+        per_page: z.number().int().min(1).max(100).default(100),
+        search: z.string().min(1).optional(),
         response_format: ResponseFormat,
       }).strict(),
       annotations: {
@@ -48,12 +56,17 @@ Returns: List of servers with identifiers, names, statuses, and resource limits.
         openWorldHint: true,
       },
     },
-    async ({ response_format }) => {
+    async ({ response_format, type, page, per_page, search }) => {
       try {
-        const resp = await client.clientGet<PterodactylListResponse<ClientServer>>("");
+        if (client.version === "2" && type?.startsWith("admin") && !client.rootAdmin) {
+          return { isError: true, content: [{ type: "text", text: "Admin scopes require a verified root administrator Client key." }] };
+        }
+        const resp = await client.servers<ClientServer>("client", {
+          type, page, per_page, "filter[*]": search,
+        }, page === undefined);
         const servers = resp.data.map((item) => item.attributes);
         if (!servers.length) {
-          return { content: [{ type: "text", text: "No servers found on your account." }] };
+          return { content: [{ type: "text", text: response_format === "json" ? "[]" : "No servers matched this scope." }], structuredContent: { servers: [] } };
         }
 
         const output = servers.map((s) => ({
@@ -61,7 +74,9 @@ Returns: List of servers with identifiers, names, statuses, and resource limits.
           uuid: s.uuid,
           name: s.name,
           description: s.description,
-          status: s.is_suspended ? "suspended" : s.is_installing ? "installing" : "running",
+          status: panelStatus(s),
+          server_owner: s.server_owner,
+          server_identifier: s.server_identifier,
           node: s.node,
           limits: s.limits,
           feature_limits: s.feature_limits,
@@ -71,7 +86,7 @@ Returns: List of servers with identifiers, names, statuses, and resource limits.
         if (response_format === "markdown") {
           const lines = ["# Your Pterodactyl Servers", "", `Total: ${servers.length}`, ""];
           for (const s of servers) {
-            const status = s.is_suspended ? "Suspended" : s.is_installing ? "Installing" : "Running";
+            const status = panelStatus(s);
             lines.push(`## ${s.name}`);
             lines.push(`- **Identifier**: ${s.identifier}`);
             lines.push(`- **UUID**: ${s.uuid}`);
@@ -92,7 +107,7 @@ Returns: List of servers with identifiers, names, statuses, and resource limits.
           structuredContent: sc({ servers: output }),
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return { isError: true, content: [{ type: "text", text: handleApiError(error) }] };
       }
     }
   );
@@ -123,7 +138,7 @@ Args:
         const srv = resp.attributes;
 
         if (response_format === "markdown") {
-          const status = srv.is_suspended ? "Suspended" : srv.is_installing ? "Installing" : "Running";
+          const status = panelStatus(srv);
           const lines = [
             `# Server: ${srv.name}`,
             "",
@@ -431,12 +446,8 @@ Args:
     "pterodactyl_get_console",
     {
       title: "Get Server Console Output",
-      description: `Retrieve recent console output for a server via WebSocket.
-
-Connects to the server's console WebSocket, authenticates, requests the
-console log history, and returns the buffered output. Because the
-panel does not expose console logs via the REST API this tool opens a
-short-lived WebSocket connection.
+      description: `Retrieve recent console output via Panel 2 REST logs (up to 100 lines)
+or WebSocket for older panels and larger requests.
 
 The server must be running.
 
@@ -456,6 +467,11 @@ Args:
     },
     async ({ server: serverId, lines }) => {
       try {
+        if (client.version === "2" && lines <= 100) {
+          const logs = await client.clientGet<PterodactylResponse<{ lines: string[] }>>(
+            `servers/${encodeURIComponent(serverId)}/logs`, { lines });
+          return { content: [{ type: "text", text: logs.attributes.lines.join("\n") || "(no console output)" }] };
+        }
         // 1. Get WebSocket credentials
         const wsResp = await client.clientGet<{ data: { token: string; socket: string } }>(
           `servers/${serverId}/websocket`

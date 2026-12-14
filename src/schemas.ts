@@ -262,7 +262,11 @@ export const CreateServerSchema = z.object({
     .describe("Allocation configuration"),
   deploy: z
     .object({
-      locations: z.array(z.number().int().positive()).min(1).describe("Location IDs to deploy"),
+      locations: z.array(z.number().int().positive()).describe("Allowed locations, or [] for any"),
+      dedicated_ip: z.boolean().default(false),
+      port_range: z.array(z.string()).default([]),
+      tags: z.array(z.union([z.number().int().positive(), z.string().min(1)])).optional()
+        .describe("Panel 2 deployment tag IDs or slugs"),
     })
     .optional()
     .describe("Deployment config"),

@@ -1,39 +1,100 @@
 import axios, { AxiosError, type AxiosInstance } from "axios";
+import type { PterodactylListResponse } from "./types.js";
 
 const CLIENT_API = "api/client";
 const APPLICATION_API = "api/application";
 
-export type ApiType = "client" | "application";
+export type ApiType = "client" | "application" | "admin";
+export type PanelVersion = "1" | "2" | "auto";
+
+export function configuration(env: NodeJS.ProcessEnv) {
+  const legacy = env.PTERODACTYL_API_KEY;
+  const client = env.PTERODACTYL_CLIENT_API_KEY || (legacy?.startsWith("ptlc_") ? legacy : undefined);
+  const application = env.PTERODACTYL_APPLICATION_API_KEY || (legacy?.startsWith("ptla_") ? legacy : undefined);
+  const version = env.PTERODACTYL_VERSION || "auto";
+  if (version !== "1" && version !== "2" && version !== "auto") throw new Error("PTERODACTYL_VERSION must be auto, 1 or 2.");
+  if (!client && !application) throw new Error("Configure a Pterodactyl client or application key.");
+  if ((client && !client.startsWith("ptlc_")) || (application && !application.startsWith("ptla_"))) {
+    throw new Error("Expected ptlc_ for Client and ptla_ for Application.");
+  }
+  const url = new URL(env.PTERODACTYL_URL || "");
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Expected an HTTP(S) panel URL without credentials, query or fragment.");
+  }
+  return { baseUrl: url.href, client, application, version } as const;
+}
 
 export class PterodactylClient {
   private clientApi: AxiosInstance;
   private appApi: AxiosInstance;
-  public apiType: ApiType;
+  private adminApi: AxiosInstance;
+  version: PanelVersion = "auto";
+  rootAdmin = false;
 
-  constructor(baseUrl: string, apiKey: string) {
-    const trimmedBase = baseUrl.replace(/\/+$/, "");
-
-    this.clientApi = axios.create({
-      baseURL: `${trimmedBase}/${CLIENT_API}`,
+  constructor(readonly config: ReturnType<typeof configuration>) {
+    const makeApi = (path: string, key?: string) => axios.create({
+      baseURL: `${config.baseUrl.replace(/\/+$/, "")}/${path}`,
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: key ? `Bearer ${key}` : undefined,
         "Content-Type": "application/json",
         Accept: "application/vnd.pterodactyl.v1+json",
       },
       timeout: 30000,
+      maxRedirects: 0,
+      allowAbsoluteUrls: false,
     });
+    this.clientApi = makeApi(CLIENT_API, config.client);
+    this.appApi = makeApi(APPLICATION_API, config.application);
+    this.adminApi = makeApi("api/admin", config.client);
+  }
 
-    this.appApi = axios.create({
-      baseURL: `${trimmedBase}/${APPLICATION_API}`,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        Accept: "application/vnd.pterodactyl.v1+json",
-      },
-      timeout: 30000,
-    });
+  async initialize() {
+    this.version = this.config.version;
+    if (this.version === "auto") {
+      const api = this.config.client ? this.clientApi : this.appApi;
+      const route = this.config.client ? "account/activity/filters" : "tags";
+      try {
+        const probe = await api.get(route, { timeout: 5000, validateStatus: () => true });
+        if (typeof probe.data === "object" && probe.data !== null) {
+          if (probe.status === 200 || probe.status === 403) this.version = "2";
+          if (probe.status === 404) this.version = "1";
+        }
+      } catch { /* Leave inconclusive probes unclassified. */ }
+      if (this.version === "auto") console.error("Panel version unknown; set PTERODACTYL_VERSION=1 or 2 for version-specific tools.");
+    }
+    if (this.version === "2" && this.config.client) {
+      try {
+        const account = await this.clientApi.get("account", { timeout: 5000 });
+        this.rootAdmin = account.data?.attributes?.admin === true;
+      } catch { console.error("Cannot verify root administrator status; Admin API disabled."); }
+    }
+  }
 
-    this.apiType = apiKey.startsWith("ptlc_") ? "client" : "application";
+  api(scope: ApiType) {
+    if (scope === "admin" && this.rootAdmin) return this.adminApi;
+    if (scope === "client" && this.config.client) return this.clientApi;
+    if (scope === "application" && this.config.application) return this.appApi;
+    throw new Error(`Unavailable API: ${scope}`);
+  }
+
+  async servers<T>(scope: "client" | "application", query: Record<string, unknown>, all: boolean) {
+    const api = this.api(scope);
+    const result: PterodactylListResponse<T>["data"] = [];
+    let page = Number(query.page ?? 1);
+    for (;;) {
+      const { data } = await api.get<PterodactylListResponse<T>>(scope === "client" ? "" : "servers",
+        { params: { ...query, page } });
+      if (!Array.isArray(data?.data) || data.data.some(item => !item?.attributes)) throw new Error("Invalid server list.");
+      const pagination = data.meta?.pagination;
+      result.push(...data.data);
+      if (!all || !pagination) return { data: result, pagination };
+      if (pagination.current_page !== page || !Number.isInteger(pagination.total_pages)) {
+        throw new Error("Inconsistent server pagination; request a single page.");
+      }
+      if (page >= pagination.total_pages) return { data: result, pagination };
+      if (!data.data.length || page >= 10000) throw new Error("Server pagination stopped before completion.");
+      page++;
+    }
   }
 
   getClientApi(): AxiosInstance {
